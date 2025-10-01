@@ -1,0 +1,116 @@
+<?xml version="1.0"?>
+<robot name="simple_arm">
+
+    <!-- 基座 -->
+    <link name="base_link">
+        <visual>
+            <geometry>
+                <cylinder length="0.1" radius="0.15" />
+            </geometry>
+        </visual>
+        <collision>
+            <geometry>
+                <cylinder length="0.1" radius="0.15" />
+            </geometry>
+        </collision>
+        <inertial>
+            <mass value="100.0" />
+            <inertia ixx="0.1" ixy="0" ixz="0" iyy="0.1" iyz="0" izz="0.1" />
+        </inertial>
+    </link>
+
+    <!-- 第一节手臂 -->
+    <link name="first_arm">
+        <visual>
+            <origin xyz="0.3 0.0 0.0" rpy="0.0 0.0 0.0" />
+            <geometry>
+
+                <box size="0.6 0.08 0.08" />
+            </geometry>
+        </visual>
+        <collision>
+            <origin xyz="0.3 0.0 0.0" rpy="0.0 0.0 0.0" />
+            <geometry>
+
+                <box size="0.6 0.08 0.08" />
+            </geometry>
+        </collision>
+        <inertial>
+            <mass value="1.0" />
+            <inertia ixx="0.03" ixy="0" ixz="0" iyy="0.001" iyz="0" izz="0.03" />
+        </inertial>
+    </link>
+
+    <!-- 第二节手臂 -->
+    <link name="second_arm">
+        <visual>
+            <origin xyz="0 0.0 0.2" rpy="0.0 0.0 0.0" />
+            <geometry>
+
+                <box size="0.06 0.06 0.4" />
+            </geometry>
+        </visual>
+        <collision>
+            <origin xyz="0 0.0 0.2" rpy="0.0 0.0 0.0" />
+            <geometry>
+
+                <box size="0.06 0.06 0.4" />
+            </geometry>
+        </collision>
+        <inertial>
+            <mass value="0.8" />
+            <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.0005" iyz="0" izz="0.01" />
+        </inertial>
+    </link>
+    <!-- 球体配重 -->
+     <link name="ball">
+        <visual>
+            <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+            <geometry>
+                <sphere radius="0.1"/>
+            </geometry>
+        </visual>
+        <collision>
+            <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+            <geometry>
+                <sphere radius="0.1"/>
+            </geometry>
+        </collision>
+        <inertial>
+            
+            <mass value="5.0"/>
+            <inertia ixx="0.004" ixy="0" ixz="0" iyy="0.004" iyz="0" izz="0.004"/>
+        </inertial>
+        
+     </link>
+
+
+    <!-- 关节1：连接基座和第一节手臂 -->
+    <joint name="base_joint" type="continuous">
+        <parent link="base_link" />
+        <child link="first_arm" />
+        <origin xyz="0 0 0.09" />
+        <axis xyz="0 0 1" />
+        <limit effort="1000" velocity="1000" />
+        <dynamics damping="1.5" friction="0.3"/>
+    </joint>
+
+    <!-- 关节2：连接第一节和第二节手臂 -->
+    <joint name="elbow_joint" type="continuous">
+        <parent link="first_arm" />
+        <child link="second_arm" />
+        <origin xyz="0.63 0 0" />
+        <axis xyz="1 0 0" />
+        <limit effort="1000" velocity="1000" />
+        <dynamics damping="0.15" friction="0.05"/>
+    </joint>
+    <!-- 关节3: 第二节和球体配种 -->
+     <joint name="sphere" type="fixed">
+        <origin xyz="0.0 0.0 0.45" rpy="0.0 0.0 0.0"/>
+        <parent link="second_arm"/>
+        <child link="ball"/>
+        <axis xyz="0.0 0.0 0.0"/>
+        <limit lower="0.0" upper="0.0" effort="0.0" velocity="0.0"/>
+     </joint>
+
+</robot>
