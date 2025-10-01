@@ -59,3 +59,15 @@ def serve(
     logging.info(f"  Port: {port}")
     logging.info(f"  Max workers: {max_workers}")
     logging.info(f"  Log level: {log_level}")
+
+@app.command()
+def dummy():
+    """一个占位命令，防止 Typer 报错"""
+    pass
+
+def main():
+    app()
+
+
+if __name__ == "__main__":
+    main()
