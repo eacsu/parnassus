@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Simple PID controller driving the arm render client.
+"""Swing-up and PID stabilisation controller driving the arm render client.
 
 This script connects to the Arm stream server via :class:`RenderClient` and
-computes torques for the actuated joint using a configurable PID controller.
-The controller operates on the pendulum angle (``phi``) extracted with the same
+computes torques for the actuated joint using a two-stage control scheme: a
+heuristic swing-up phase followed by a configurable PID stabiliser. The
+controller operates on the pendulum angle (``phi``) extracted with the same
 logic as the renderer to keep the behaviour consistent with the built-in
 visualisation.
 """
@@ -12,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import signal
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from typing import Optional, Tuple
 
 import numpy as np
@@ -22,6 +25,11 @@ import numpy as np
 from parnassus.clients.arm_stream.render_client import RenderClient
 
 LOGGER = logging.getLogger(__name__)
+
+
+class ControlPhase(Enum):
+    SWING_UP = "swing_up"
+    STABILISE = "stabilise"
 
 
 @dataclass
@@ -73,6 +81,22 @@ class PIDController:
         return float(output)
 
 
+@dataclass
+class SwingUpController:
+    """Heuristic swing-up controller to pump energy before balancing."""
+
+    amplitude: float
+    frequency: float
+    dt: float
+
+    def __call__(self, step: int, theta: float, theta_dot: float) -> float:
+        _ = theta  # placeholder for future shaping refinements
+        time_s = step * self.dt
+        control = self.amplitude * math.sin(2.0 * math.pi * self.frequency * time_s)
+        control += 0.15 * self.amplitude * np.tanh(theta_dot)
+        return float(np.clip(control, -self.amplitude, self.amplitude))
+
+
 def _extract_angles(
     client: RenderClient,
     observation: Optional[np.ndarray],
@@ -88,9 +112,12 @@ def _extract_angles(
 def run_pid_episode(
     client: RenderClient,
     controller: PIDController,
+    swing: SwingUpController,
     *,
     seed: Optional[int],
     max_steps: int,
+    swing_threshold: float,
+    swing_velocity_threshold: float,
 ) -> None:
     obs = client.reset(seed=seed)
     if obs is None:
@@ -98,11 +125,32 @@ def run_pid_episode(
 
     controller.reset()
     info = None
+    phase = ControlPhase.SWING_UP
 
     for step in range(max_steps):
         theta, phi = _extract_angles(client, obs, info)
+        theta_dot = float(obs[2]) if len(obs) >= 3 else 0.0
         phi_dot = float(obs[3]) if len(obs) >= 4 else None
-        control = controller(phi, phi_dot)
+
+        if phase is ControlPhase.SWING_UP:
+            control = swing(step, theta, theta_dot)
+            if phi_dot is not None:
+                ready = abs(phi) < swing_threshold and abs(phi_dot) < swing_velocity_threshold
+            else:
+                ready = abs(phi) < swing_threshold
+
+            if ready:
+                LOGGER.info(
+                    "Switching to PID stabilisation at step %d (phi=%.3f, phi_dot=%s)",
+                    step,
+                    phi,
+                    "n/a" if phi_dot is None else f"{phi_dot:.3f}",
+                )
+                controller.reset()
+                phase = ControlPhase.STABILISE
+        else:
+            control = controller(phi, phi_dot)
+
         action = np.array([control], dtype=np.float32)
 
         reply = client.step(action)
@@ -113,8 +161,9 @@ def run_pid_episode(
         truncated = reply.get("truncated")
 
         LOGGER.debug(
-            "step=%d theta=%.3f phi=%.3f phi_dot=%s action=%.3f reward=%s terminated=%s truncated=%s",
+            "step=%d phase=%s theta=%.3f phi=%.3f phi_dot=%s action=%.3f reward=%s terminated=%s truncated=%s",
             step,
+            phase.value,
             theta,
             phi,
             None if phi_dot is None else f"{phi_dot:.3f}",
@@ -156,6 +205,30 @@ def _parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
         help="Absolute bound for the action sent to the server (before torque scaling).",
     )
     parser.add_argument(
+        "--swing-amplitude",
+        type=float,
+        default=0.8,
+        help="Open-loop swing-up action amplitude (|action| limit during swing-up).",
+    )
+    parser.add_argument(
+        "--swing-frequency",
+        type=float,
+        default=0.35,
+        help="Swing-up drive frequency in Hz.",
+    )
+    parser.add_argument(
+        "--swing-threshold",
+        type=float,
+        default=0.25,
+        help="Abs(phi) threshold (rad) to hand over control to the PID balancer.",
+    )
+    parser.add_argument(
+        "--swing-velocity-threshold",
+        type=float,
+        default=1.0,
+        help="Abs(phi_dot) threshold (rad/s) to hand over control to the PID balancer.",
+    )
+    parser.add_argument(
         "--log-level",
         default="info",
         choices=["debug", "info", "warning", "error", "critical"],
@@ -185,12 +258,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         output_limits=(-abs(args.action_limit), abs(args.action_limit)),
     )
 
+    swing_amplitude = min(abs(args.swing_amplitude), abs(args.action_limit))
+    swing = SwingUpController(
+        amplitude=swing_amplitude if swing_amplitude > 0 else 0.0,
+        frequency=max(0.05, args.swing_frequency),
+        dt=args.dt,
+    )
+
     LOGGER.info(
         "Starting PID control: server=%s episodes=%d max_steps=%d setpoint=%.3f",
         args.server,
         args.episodes,
         args.max_steps,
         args.setpoint,
+    )
+    LOGGER.debug(
+        "Swing-up parameters: amplitude=%.3f frequency=%.3f threshold=%.3f velocity_threshold=%.3f",
+        swing.amplitude,
+        swing.frequency,
+        args.swing_threshold,
+        args.swing_velocity_threshold,
     )
 
     interrupted = False
@@ -214,8 +301,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                 run_pid_episode(
                     client,
                     controller,
+                    swing,
                     seed=episode_seed,
                     max_steps=args.max_steps,
+                    swing_threshold=max(0.0, args.swing_threshold),
+                    swing_velocity_threshold=max(0.0, args.swing_velocity_threshold),
                 )
     except KeyboardInterrupt:
         LOGGER.info("Interrupted by user.")
