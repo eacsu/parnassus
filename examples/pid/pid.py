@@ -204,9 +204,9 @@ def _parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument("--max-steps", type=int, default=2500, help="Maximum steps per episode.")
     parser.add_argument("--seed", type=int, default=None, help="Optional reset seed.")
     parser.add_argument("--setpoint", type=float, default=0.0, help="Target pendulum angle (rad).")
-    parser.add_argument("--kp", type=float, default=18.0, help="Proportional gain.")
-    parser.add_argument("--ki", type=float, default=1.2, help="Integral gain.")
-    parser.add_argument("--kd", type=float, default=3.5, help="Derivative gain.")
+    parser.add_argument("--kp", type=float, default=50.0, help="Proportional gain.")
+    parser.add_argument("--ki", type=float, default=0.0, help="Integral gain.")
+    parser.add_argument("--kd", type=float, default=5.5, help="Derivative gain.")
     parser.add_argument("--dt", type=float, default=0.01, help="Controller update period (s).")
     parser.add_argument(
         "--action-limit",
