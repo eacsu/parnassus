@@ -90,10 +90,20 @@ class SwingUpController:
     dt: float
 
     def __call__(self, step: int, theta: float, theta_dot: float) -> float:
-        _ = theta  # placeholder for future shaping refinements
         time_s = step * self.dt
+
+        # 基础正弦波控制
         control = self.amplitude * math.sin(2.0 * math.pi * self.frequency * time_s)
-        control += 0.15 * self.amplitude * np.tanh(theta_dot)
+
+        # 增强的速度反馈项
+        velocity_gain = 0.8 * self.amplitude
+        control += velocity_gain * np.tanh(theta_dot)
+
+        # 基于角度的能量注入 - 在下摆时增加更多力矩
+        if abs(theta) > math.pi / 2:  # 当摆在下半部分时
+            energy_boost = 0.6 * self.amplitude * np.sign(theta_dot) * (1 + abs(math.cos(theta)))
+            control += energy_boost
+
         return float(np.clip(control, -self.amplitude, self.amplitude))
 
 
@@ -207,25 +217,25 @@ def _parse_args(argv: Optional[list[str]]) -> argparse.Namespace:
     parser.add_argument(
         "--swing-amplitude",
         type=float,
-        default=0.8,
+        default=1.5,  # 从0.8增加到1.5
         help="Open-loop swing-up action amplitude (|action| limit during swing-up).",
     )
     parser.add_argument(
         "--swing-frequency",
         type=float,
-        default=0.35,
+        default=1.2,  # 从1增加到1.2
         help="Swing-up drive frequency in Hz.",
     )
     parser.add_argument(
         "--swing-threshold",
         type=float,
-        default=0.25,
+        default=0.4,  # 从0.25放宽到0.4
         help="Abs(phi) threshold (rad) to hand over control to the PID balancer.",
     )
     parser.add_argument(
         "--swing-velocity-threshold",
         type=float,
-        default=1.0,
+        default=2.0,  # 从1.0放宽到2.0
         help="Abs(phi_dot) threshold (rad/s) to hand over control to the PID balancer.",
     )
     parser.add_argument(
