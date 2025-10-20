@@ -183,6 +183,13 @@ class GymEnv:
     )
 ```
 
+### 向量化环境
+
+对于需要批量采样的强化学习任务，可以使用 `parnassus.envs.arm_vector.VectorGymEnv`，
+它在内部复用了单环境版的逻辑并通过 Gymnasium 的 `SyncVectorEnv` 提供并行接口。
+通过 CLI 启动 gRPC 服务时可使用 `--vectorized` 选项启用向量化环境，并通过 `--num-envs`
+指定并行环境数量（默认 1）。不指定该选项则保持原有的单环境行为。
+
 ## 项目结构
 
 ```
@@ -195,8 +202,10 @@ parnassus/
 │   ├── commands/             # CLI命令
 │   │   └── app.py           # 服务器启动命令
 │   ├── envs/                # 仿真环境
-│   │   └── arm/
-│   │       └── gym_env.py   # Gymnasium环境实现
+│   │   ├── arm/
+│   │   │   └── gym_env.py       # Gymnasium环境实现
+│   │   └── arm_vector/
+│   │       └── vector_env.py    # 向量化环境封装
 │   ├── protos/              # Protocol Buffers定义
 │   │   └── arm_stream/
 │   ├── servers/             # gRPC服务器

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import queue
-from typing import Any, Optional
+from typing import Any, Optional, Sequence, Union
 
 import grpc
 import numpy as np
@@ -80,14 +80,25 @@ class StreamClient:
         logger.info("Client shutdown complete")
 
     # ------------------------ 高层 API: reset/step/close ------------------------
-    def reset(self, seed: Optional[int] = None, render_mode: Optional[str] = None):
+    def reset(
+        self,
+        seed: Optional[Union[int, Sequence[int]]] = None,
+        render_mode: Optional[str] = None,
+    ):
         """发送 Reset 请求并返回 Reset reply 的 observation（numpy array 或 None）。"""
         if seed is None:
             reset_msg = arm_stream_pb2.Reset()
         else:
             # 兼容原 proto 中 seed 可能为 repeated/单值的不同实现
             try:
-                reset_msg = arm_stream_pb2.Reset(seed=[int(seed)])
+                if isinstance(seed, Sequence) and not isinstance(
+                    seed, (str, bytes, bytearray)
+                ):
+                    reset_msg = arm_stream_pb2.Reset(
+                        seed=[int(s) for s in seed]  # type: ignore[arg-type]
+                    )
+                else:
+                    reset_msg = arm_stream_pb2.Reset(seed=[int(seed)])  # type: ignore[arg-type]
             except Exception:
                 reset_msg = arm_stream_pb2.Reset(seed=int(seed))
 
@@ -148,46 +159,37 @@ class StreamClient:
         except Exception:
             obs = None
 
-        # 解析 scalar 字段的通用方法
-        def _extract_scalar(field_value):
-            # 优先尝试按 tensor 解码
+        def _decode_tensor_field(field_value, dtype):
             try:
                 arr = tensor_to_numpy(field_value)
-                if getattr(arr, "shape", None) is not None and arr.size > 0:
-                    return float(arr.flat[0])
-                # 如果是标量 numpy，也可直接转
-                return float(arr)
+                arr = np.asarray(arr, dtype=dtype)
+                if arr.ndim == 0 or arr.size == 1:
+                    scalar = arr.reshape(-1)[0]
+                    return bool(scalar) if dtype == np.bool_ else float(scalar)
+                if dtype == np.bool_:
+                    return arr.astype(bool)
+                return arr
             except Exception:
-                pass
-            # 再尝试直接当作标量字段访问
-            try:
-                return float(field_value)
-            except Exception:
-                return None
+                try:
+                    return bool(field_value) if dtype == np.bool_ else float(field_value)
+                except Exception:
+                    return None
 
         reward = (
-            _extract_scalar(resp.step.reward) if hasattr(resp.step, "reward") else None
+            _decode_tensor_field(resp.step.reward, np.float32)
+            if hasattr(resp.step, "reward")
+            else None
         )
         terminated = (
-            _extract_scalar(resp.step.terminated)
+            _decode_tensor_field(resp.step.terminated, np.bool_)
             if hasattr(resp.step, "terminated")
             else None
         )
         truncated = (
-            _extract_scalar(resp.step.truncated)
+            _decode_tensor_field(resp.step.truncated, np.bool_)
             if hasattr(resp.step, "truncated")
             else None
         )
-
-        # 将 terminated/truncated 转为 bool（如果可能）
-        try:
-            terminated = bool(terminated) if terminated is not None else None
-        except Exception:
-            terminated = None
-        try:
-            truncated = bool(truncated) if truncated is not None else None
-        except Exception:
-            truncated = None
 
         return {
             "observation": obs,

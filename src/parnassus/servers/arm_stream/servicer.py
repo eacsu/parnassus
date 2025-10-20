@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, Optional, Sequence, Union
 
 import grpc
 import numpy as np
@@ -9,6 +9,7 @@ from omegaconf import OmegaConf
 
 from parnassus.envs.arm.config import GymEnvConfig
 from parnassus.envs.arm.gym_env import GymEnv
+from parnassus.envs.arm_vector import VectorGymEnv
 from parnassus.protos.arm_stream import arm_stream_pb2 as pb2
 from parnassus.protos.arm_stream import arm_stream_pb2_grpc as pb2_grpc
 from parnassus.utils.tensor import numpy_to_tensor, tensor_to_numpy
@@ -19,7 +20,13 @@ logger = logging.getLogger(__name__)
 class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
     """ArmEnv gRPC服务实现"""
 
-    def __init__(self, config_path: Optional[Path] = None):
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        *,
+        vectorized: bool = False,
+        num_envs: int = 1,
+    ):
         """初始化服务
         
         Args:
@@ -27,6 +34,8 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """
         self.env = None
         self.config = self._load_config(config_path)
+        self._vectorized = vectorized
+        self._num_envs = max(1, num_envs)
         logger.info(f"ArmEnvServicer initialized with config from: {config_path or 'default'}")
 
     def _load_config(self, config_path: Optional[Path]):
@@ -53,6 +62,32 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         else:
             logger.warning(f"Configuration file {config_path} not found, using default configuration")
             return base_config
+
+    def _make_env(self):
+        if self._vectorized:
+            return VectorGymEnv(num_envs=self._num_envs, config=self.config)
+        return GymEnv(config=self.config)
+
+    def _prepare_seed(
+        self, seeds
+    ) -> Optional[Union[int, Sequence[int]]]:
+        seed_list = list(seeds)
+        if not seed_list:
+            return None
+
+        if not self._vectorized:
+            return seed_list[0]
+
+        if len(seed_list) == 1:
+            base_seed = seed_list[0]
+            return [base_seed + i for i in range(self._num_envs)]
+
+        if len(seed_list) != self._num_envs:
+            raise ValueError(
+                f"Expected 1 or {self._num_envs} seeds, got {len(seed_list)}"
+            )
+
+        return seed_list
 
     def StreamEnv(
         self,
@@ -82,13 +117,15 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """处理reset请求"""
         try:
             if self.env is None:
-                # 使用加载的配置创建环境
-                self.env = GymEnv(config=self.config)
-                logger.info("Environment created with loaded configuration")
+                self.env = self._make_env()
+                logger.info(
+                    "Environment created with loaded configuration "
+                    f"(vectorized={self._vectorized}, num_envs={self._num_envs})"
+                )
 
             # 使用seed参数（如果提供）
-            seed = reset_request.seed[0] if reset_request.seed else None
-            obs, info = self.env.reset(seed=seed)
+            seed_arg = self._prepare_seed(reset_request.seed)
+            obs, info = self.env.reset(seed=seed_arg)
 
             logger.info(f"Environment reset with observation shape: {obs.shape}")
 
@@ -129,18 +166,25 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             except Exception:
                 logger.debug("Failed to serialise info dict; sending empty Struct")
 
+            obs_tensor = numpy_to_tensor(np.asarray(obs, dtype=np.float32))
+            reward_arr = np.asarray(reward, dtype=np.float32)
+            if reward_arr.ndim == 0:
+                reward_arr = reward_arr.reshape(1)
+
+            terminated_arr = np.asarray(terminated, dtype=np.bool_)
+            if terminated_arr.ndim == 0:
+                terminated_arr = terminated_arr.reshape(1)
+
+            truncated_arr = np.asarray(truncated, dtype=np.bool_)
+            if truncated_arr.ndim == 0:
+                truncated_arr = truncated_arr.reshape(1)
+
             return pb2.EnvReply(
                 step=pb2.StepReply(
-                    observation=numpy_to_tensor(np.asarray(obs, dtype=np.float32)),
-                    reward=numpy_to_tensor(
-                        np.asarray([reward], dtype=np.float32)
-                    ),
-                    terminated=numpy_to_tensor(
-                        np.asarray([terminated], dtype=np.bool_)
-                    ),
-                    truncated=numpy_to_tensor(
-                        np.asarray([truncated], dtype=np.bool_)
-                    ),
+                    observation=obs_tensor,
+                    reward=numpy_to_tensor(reward_arr),
+                    terminated=numpy_to_tensor(terminated_arr),
+                    truncated=numpy_to_tensor(truncated_arr),
                     info=struct_info,
                 )
             )
