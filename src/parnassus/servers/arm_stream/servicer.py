@@ -1,10 +1,13 @@
 import logging
-from typing import Iterable, Iterator
+from pathlib import Path
+from typing import Iterable, Iterator, Optional
 
 import grpc
 import numpy as np
 from google.protobuf import struct_pb2
+from omegaconf import OmegaConf
 
+from parnassus.envs.arm.config import GymEnvConfig
 from parnassus.envs.arm.gym_env import GymEnv
 from parnassus.protos.arm_stream import arm_stream_pb2 as pb2
 from parnassus.protos.arm_stream import arm_stream_pb2_grpc as pb2_grpc
@@ -16,9 +19,40 @@ logger = logging.getLogger(__name__)
 class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
     """ArmEnv gRPC服务实现"""
 
-    def __init__(self):
+    def __init__(self, config_path: Optional[Path] = None):
+        """初始化服务
+        
+        Args:
+            config_path: 配置文件路径。如果为None，使用默认配置
+        """
         self.env = None
-        logger.info("ArmEnvServicer initialized")
+        self.config = self._load_config(config_path)
+        logger.info(f"ArmEnvServicer initialized with config from: {config_path or 'default'}")
+
+    def _load_config(self, config_path: Optional[Path]):
+        """加载配置文件
+        
+        Args:
+            config_path: 配置文件路径
+            
+        Returns:
+            加载的配置对象
+        """
+        # 创建基础配置
+        base_config = OmegaConf.structured(GymEnvConfig)
+        if config_path is None:
+            logger.info("Using default configuration")
+            return base_config
+        # 从文件加载配置
+        if config_path.exists():
+            logger.info(f"Loading configuration from: {config_path}")
+            yaml_config = OmegaConf.load(str(config_path))
+            # 与默认配置合并
+            config = OmegaConf.merge(base_config, yaml_config)
+            return config
+        else:
+            logger.warning(f"Configuration file {config_path} not found, using default configuration")
+            return base_config
 
     def StreamEnv(
         self,
@@ -48,8 +82,9 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """处理reset请求"""
         try:
             if self.env is None:
-                self.env = GymEnv()
-                logger.info("Environment created")
+                # 使用加载的配置创建环境
+                self.env = GymEnv(config=self.config)
+                logger.info("Environment created with loaded configuration")
 
             # 使用seed参数（如果提供）
             seed = reset_request.seed[0] if reset_request.seed else None

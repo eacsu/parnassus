@@ -18,6 +18,7 @@ def serve(
     port: int = typer.Option(50051, help="Port to listen on"),
     max_workers: int = typer.Option(10, help="Maximum number of worker threads"),
     log_level: str = typer.Option("INFO", help="Logging level"),
+    config_path: Path = typer.Option(None, help="Path to the configuration file (YAML)"),
 ):
     """启动 gRPC 服务器"""
     logging.basicConfig(
@@ -28,7 +29,7 @@ def serve(
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers))
 
     # 添加服务
-    servicer = ArmEnvServicer()
+    servicer = ArmEnvServicer(config_path=config_path)
     arm_stream_pb2_grpc.add_ArmEnvServicer_to_server(servicer, server)
 
     # 监听端口
@@ -59,6 +60,7 @@ def serve(
     logging.info(f"  Port: {port}")
     logging.info(f"  Max workers: {max_workers}")
     logging.info(f"  Log level: {log_level}")
+    logging.info(f"  Config file: {config_path or 'default'}")
 
 @app.command()
 def dummy():
