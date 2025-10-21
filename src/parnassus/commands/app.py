@@ -62,10 +62,6 @@ def serve(
     logging.info(f"  Log level: {log_level}")
     logging.info(f"  Config file: {config_path or 'default'}")
 
-@app.command()
-def dummy():
-    """一个占位命令，防止 Typer 报错"""
-    pass
 
 def main():
     app()
