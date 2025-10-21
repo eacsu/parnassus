@@ -25,20 +25,23 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         config_path: Optional[Path] = None,
     ):
         """初始化服务
-        
+
         Args:
             config_path: 配置文件路径。如果为None，使用默认配置
         """
         self.env = None
+        self.num_envs = None
         self.config = self._load_config(config_path)
-        logger.info(f"ArmEnvServicer initialized with config from: {config_path or 'default'}")
+        logger.info(
+            f"ArmEnvServicer initialized with config from: {config_path or 'default'}"
+        )
 
     def _load_config(self, config_path: Optional[Path]):
         """加载配置文件
-        
+
         Args:
             config_path: 配置文件路径
-            
+
         Returns:
             加载的配置对象
         """
@@ -55,12 +58,14 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             config = OmegaConf.merge(base_config, yaml_config)
             return config
         else:
-            logger.warning(f"Configuration file {config_path} not found, using default configuration")
+            logger.warning(
+                f"Configuration file {config_path} not found, using default configuration"
+            )
             return base_config
 
     def _make_env(self, num_envs: int):
         """根据环境数量创建单环境或向量化环境
-        
+
         Args:
             num_envs: 环境数量，1表示单环境，>1表示向量化环境
         """
@@ -98,9 +103,21 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             # 从seed数组长度判断环境数量
             seed_list = list(reset_request.seed)
             num_envs = len(seed_list) if seed_list else 1
-            
+
+            # 检查环境数量是否变化
+            if self.num_envs is not None and self.num_envs != num_envs:
+                logger.warning(
+                    f"Number of environments changed from {self.num_envs} to {num_envs}. "
+                    "Closing old environment and creating new one."
+                )
+                if self.env is not None:
+                    self.env.close()
+                    self.env = None
+
+            # 创建或重用环境
             if self.env is None:
                 self.env = self._make_env(num_envs=num_envs)
+                self.num_envs = num_envs
                 vectorized = num_envs > 1
                 logger.info(
                     "Environment created with loaded configuration "
@@ -114,7 +131,7 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
                 seed_arg = seed_list[0]
             else:
                 seed_arg = seed_list
-                
+
             obs, info = self.env.reset(seed=seed_arg)
 
             logger.info(f"Environment reset with observation shape: {obs.shape}")
@@ -145,11 +162,7 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             try:
                 struct_info.update(
                     {
-                        key: (
-                            value.tolist()
-                            if hasattr(value, "tolist")
-                            else value
-                        )
+                        key: (value.tolist() if hasattr(value, "tolist") else value)
                         for key, value in dict(info).items()
                     }
                 )
