@@ -23,9 +23,6 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
     def __init__(
         self,
         config_path: Optional[Path] = None,
-        *,
-        vectorized: bool = False,
-        num_envs: int = 1,
     ):
         """初始化服务
         
@@ -34,8 +31,6 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """
         self.env = None
         self.config = self._load_config(config_path)
-        self._vectorized = vectorized
-        self._num_envs = max(1, num_envs)
         logger.info(f"ArmEnvServicer initialized with config from: {config_path or 'default'}")
 
     def _load_config(self, config_path: Optional[Path]):
@@ -63,31 +58,15 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             logger.warning(f"Configuration file {config_path} not found, using default configuration")
             return base_config
 
-    def _make_env(self):
-        if self._vectorized:
-            return VectorGymEnv(num_envs=self._num_envs, config=self.config)
+    def _make_env(self, num_envs: int):
+        """根据环境数量创建单环境或向量化环境
+        
+        Args:
+            num_envs: 环境数量，1表示单环境，>1表示向量化环境
+        """
+        if num_envs > 1:
+            return VectorGymEnv(num_envs=num_envs, config=self.config)
         return GymEnv(config=self.config)
-
-    def _prepare_seed(
-        self, seeds
-    ) -> Optional[Union[int, Sequence[int]]]:
-        seed_list = list(seeds)
-        if not seed_list:
-            return None
-
-        if not self._vectorized:
-            return seed_list[0]
-
-        if len(seed_list) == 1:
-            base_seed = seed_list[0]
-            return [base_seed + i for i in range(self._num_envs)]
-
-        if len(seed_list) != self._num_envs:
-            raise ValueError(
-                f"Expected 1 or {self._num_envs} seeds, got {len(seed_list)}"
-            )
-
-        return seed_list
 
     def StreamEnv(
         self,
@@ -116,15 +95,26 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
     def _handle_reset(self, reset_request: pb2.Reset) -> pb2.EnvReply:
         """处理reset请求"""
         try:
+            # 从seed数组长度判断环境数量
+            seed_list = list(reset_request.seed)
+            num_envs = len(seed_list) if seed_list else 1
+            
             if self.env is None:
-                self.env = self._make_env()
+                self.env = self._make_env(num_envs=num_envs)
+                vectorized = num_envs > 1
                 logger.info(
                     "Environment created with loaded configuration "
-                    f"(vectorized={self._vectorized}, num_envs={self._num_envs})"
+                    f"(vectorized={vectorized}, num_envs={num_envs})"
                 )
 
-            # 使用seed参数（如果提供）
-            seed_arg = self._prepare_seed(reset_request.seed)
+            # 准备seed参数
+            if not seed_list:
+                seed_arg = None
+            elif num_envs == 1:
+                seed_arg = seed_list[0]
+            else:
+                seed_arg = seed_list
+                
             obs, info = self.env.reset(seed=seed_arg)
 
             logger.info(f"Environment reset with observation shape: {obs.shape}")

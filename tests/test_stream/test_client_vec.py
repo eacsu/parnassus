@@ -19,6 +19,7 @@ from typing import Sequence
 import numpy as np
 
 from parnassus.clients.arm_stream.client import StreamClient
+from tqdm import trange
 
 
 def _to_numpy(value):
@@ -45,7 +46,7 @@ def run_vector_client(
         obs_arr = _to_numpy(obs)
         logger.info("Reset observation shape: %s", getattr(obs_arr, "shape", None))
 
-        for step_idx in range(rollout_steps):
+        for step_idx in trange(rollout_steps):
             phase = (step_idx + np.arange(num_envs, dtype=np.float32)) * 0.3
             actions = np.sin(phase).reshape(num_envs, 1).astype(np.float32)
             reply = client.step(actions)
@@ -80,7 +81,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--num-envs",
         type=int,
-        default=4,
+        default=16,
         help="Number of vectorized environments expected on the server",
     )
     parser.add_argument(
