@@ -23,53 +23,43 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
 
     def __init__(
         self,
-        config_path: Optional[Path] = None,
+        config_path: Path,
     ):
         """初始化服务
 
         Args:
-            config_path: 配置文件路径。如果为None，使用默认配置
+            config_path: 配置文件路径，必须传入
         """
         self.env = None
         self.num_envs = None
         self.config_path = config_path
         self.config = self._load_config(config_path)
         # 计算初始配置文件哈希
-        if self.config_path and self.config_path.exists():
-            with open(self.config_path, "rb") as f:
-                self.config_hash = md5(f.read()).hexdigest()
-        else:
-            self.config_hash = None
+        with open(self.config_path, "rb") as f:
+            self.config_hash = md5(f.read()).hexdigest()
         logger.info(
-            f"ArmEnvServicer initialized with config from: {config_path or 'default'}"
+            f"ArmEnvServicer initialized with config from: {config_path}"
         )
 
-    def _load_config(self, config_path: Optional[Path]):
+    def _load_config(self, config_path: Path):
         """加载配置文件
 
         Args:
-            config_path: 配置文件路径
+            config_path: 配置文件路径，必须存在
 
         Returns:
             加载的配置对象
         """
         # 创建基础配置
         base_config = OmegaConf.structured(GymEnvConfig)
-        if config_path is None:
-            logger.info("Using default configuration")
-            return base_config
+        if not config_path.exists():
+            raise FileNotFoundError(f"Configuration file {config_path} not found")
         # 从文件加载配置
-        if config_path.exists():
-            logger.info(f"Loading configuration from: {config_path}")
-            yaml_config = OmegaConf.load(str(config_path))
-            # 与默认配置合并
-            config = OmegaConf.merge(base_config, yaml_config)
-            return config
-        else:
-            logger.warning(
-                f"Configuration file {config_path} not found, using default configuration"
-            )
-            return base_config
+        logger.info(f"Loading configuration from: {config_path}")
+        yaml_config = OmegaConf.load(str(config_path))
+        # 与默认配置合并
+        config = OmegaConf.merge(base_config, yaml_config)
+        return config
 
     def _make_env(self, num_envs: int):
         """根据环境数量创建单环境或向量化环境
@@ -109,24 +99,13 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """处理reset请求"""
         try:
             # 检查配置文件哈希是否改变，只有改变才重载配置
-            if self.config_path and self.config_path.exists():
-                with open(self.config_path, "rb") as f:
-                    current_hash = md5(f.read()).hexdigest()
-                if current_hash != self.config_hash:
-                    logger.info("Configuration file changed, reloading config.")
-                    self.config = self._load_config(self.config_path)
-                    self.config_hash = current_hash
-                    # 配置改变，需要重新创建环境
-                    if self.env is not None:
-                        self.env.close()
-                        self.env = None
-            elif self.config_hash is not None:
-                # 之前有配置文件，现在没有，重新加载默认配置
-                logger.info(
-                    "Configuration file no longer exists, reloading default config."
-                )
+            with open(self.config_path, "rb") as f:
+                current_hash = md5(f.read()).hexdigest()
+            if current_hash != self.config_hash:
+                logger.info("Configuration file changed, reloading config.")
                 self.config = self._load_config(self.config_path)
-                self.config_hash = None
+                self.config_hash = current_hash
+                # 配置改变，需要重新创建环境
                 if self.env is not None:
                     self.env.close()
                     self.env = None
