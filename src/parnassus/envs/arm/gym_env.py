@@ -11,6 +11,9 @@ from gymnasium import spaces
 from omegaconf import OmegaConf
 
 from .config import GymEnvConfig
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class GymEnv(gym.Env):
@@ -300,14 +303,28 @@ class GymEnv(gym.Env):
         terminated = False
         truncated = False
         threshold = self.config.episode.termination_angle_threshold
-        if (
-            not np.isfinite(obs).all()  # 观测值包含 NaN 或 inf
-            or abs(q0) > threshold  # 关节0角度过大
-            or abs(q1) > threshold  # 关节1角度过大
-            or self.current_step
-            >= self.config.episode.max_episode_steps  # 超过最大步数
-        ):
+        if not np.isfinite(obs).all():  # 观测值包含 NaN 或 inf
             truncated = True
+            logger.warning("Observation contains NaN or inf; truncating episode.")
+            info = {}
+            return obs, float(reward), terminated, truncated, info
+        elif abs(q0) > threshold:  # 关节0角度过大
+            terminated = True
+            logger.info(f"Episode terminated: |q0|={abs(q0):.3f} > {threshold}")
+            info = {}
+            return obs, float(reward), terminated, truncated, info
+        elif abs(q1) > threshold:  # 关节1角度过大
+            terminated = True
+            logger.info(f"Episode terminated: |q1|={abs(q1):.3f} > {threshold}")
+            info = {}
+            return obs, float(reward), terminated, truncated, info
+        elif self.current_step >= self.config.episode.max_episode_steps:  # 超过最大步数
+            truncated = True
+            logger.info(
+                f"Episode truncated: current_step={self.current_step} >= max_episode_steps={self.config.episode.max_episode_steps}"
+            )
+            info = {}
+            return obs, float(reward), terminated, truncated, info
 
         info = {}
         return obs, float(reward), terminated, truncated, info
