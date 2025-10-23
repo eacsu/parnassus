@@ -302,23 +302,30 @@ class GymEnv(gym.Env):
         # 判断 episode 终止条件
         terminated = False
         truncated = False
-        threshold = self.config.episode.termination_angle_threshold
         if not np.isfinite(obs).all():  # 观测值包含 NaN 或 inf
             truncated = True
             logger.warning("Observation contains NaN or inf; truncating episode.")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        elif abs(q0) > threshold:  # 关节0角度过大
+        
+        # 检查关节0角度（如果配置了阈值）
+        q0_threshold = self.config.episode.q0_termination_threshold
+        if q0_threshold is not None and abs(q0) > q0_threshold:
             terminated = True
-            logger.info(f"Episode terminated: |q0|={abs(q0):.3f} > {threshold}")
+            logger.info(f"Episode terminated: |q0|={abs(q0):.3f} > {q0_threshold}")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        elif abs(q1) > threshold:  # 关节1角度过大
+        
+        # 检查关节1角度（如果配置了阈值）
+        q1_threshold = self.config.episode.q1_termination_threshold
+        if q1_threshold is not None and abs(q1) > q1_threshold:
             terminated = True
-            logger.info(f"Episode terminated: |q1|={abs(q1):.3f} > {threshold}")
+            logger.info(f"Episode terminated: |q1|={abs(q1):.3f} > {q1_threshold}")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        elif self.current_step >= self.config.episode.max_episode_steps:  # 超过最大步数
+        
+        # 检查是否超过最大步数
+        if self.current_step >= self.config.episode.max_episode_steps:
             truncated = True
             logger.info(
                 f"Episode truncated: current_step={self.current_step} >= max_episode_steps={self.config.episode.max_episode_steps}"

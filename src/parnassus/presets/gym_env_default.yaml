@@ -20,7 +20,8 @@ control:
 episode:
   max_episode_steps: 2500  # 一个 episode 的最大步数
   initial_joint_noise: 0.05  # 重置时关节初始角度的随机噪声范围（弧度）
-  termination_angle_threshold: 100.0  # 关节角度超出此阈值时终止（弧度）
+  q0_termination_threshold: null  # 关节0角度超出此阈值时终止（弧度），设为 null 表示不限制
+  q1_termination_threshold: 100.0  # 关节1角度超出此阈值时终止（弧度），设为 null 表示不限制
 
 render:
   render_modes: []  # 支持的渲染模式列表

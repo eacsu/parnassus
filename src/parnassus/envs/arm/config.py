@@ -5,7 +5,7 @@
 """
 
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Optional, Tuple
 
 from omegaconf import MISSING
 
@@ -65,8 +65,11 @@ class EpisodeConfig:
     initial_joint_noise: float = 0.05
     """重置时关节初始角度的随机噪声范围（弧度）"""
 
-    termination_angle_threshold: float = 100.0
-    """关节角度超出此阈值时终止 episode（弧度）"""
+    q0_termination_threshold: Optional[float] = None
+    """关节0角度超出此阈值时终止 episode（弧度），为 None 时不限制"""
+
+    q1_termination_threshold: Optional[float] = 100.0
+    """关节1角度超出此阈值时终止 episode（弧度），为 None 时不限制"""
 
 
 @dataclass
