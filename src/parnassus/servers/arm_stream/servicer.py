@@ -1,4 +1,5 @@
 import logging
+from hashlib import md5
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Sequence, Union
 
@@ -31,7 +32,14 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         """
         self.env = None
         self.num_envs = None
+        self.config_path = config_path
         self.config = self._load_config(config_path)
+        # 计算初始配置文件哈希
+        if self.config_path and self.config_path.exists():
+            with open(self.config_path, "rb") as f:
+                self.config_hash = md5(f.read()).hexdigest()
+        else:
+            self.config_hash = None
         logger.info(
             f"ArmEnvServicer initialized with config from: {config_path or 'default'}"
         )
@@ -100,22 +108,37 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
     def _handle_reset(self, reset_request: pb2.Reset) -> pb2.EnvReply:
         """处理reset请求"""
         try:
-            # 从seed数组长度判断环境数量
-            seed_list = list(reset_request.seed)
-            num_envs = len(seed_list) if seed_list else 1
-
-            # 检查环境数量是否变化
-            if self.num_envs is not None and self.num_envs != num_envs:
-                logger.warning(
-                    f"Number of environments changed from {self.num_envs} to {num_envs}. "
-                    "Closing old environment and creating new one."
+            # 检查配置文件哈希是否改变，只有改变才重载配置
+            if self.config_path and self.config_path.exists():
+                with open(self.config_path, "rb") as f:
+                    current_hash = md5(f.read()).hexdigest()
+                if current_hash != self.config_hash:
+                    logger.info("Configuration file changed, reloading config.")
+                    self.config = self._load_config(self.config_path)
+                    self.config_hash = current_hash
+                    # 配置改变，需要重新创建环境
+                    if self.env is not None:
+                        self.env.close()
+                        self.env = None
+            elif self.config_hash is not None:
+                # 之前有配置文件，现在没有，重新加载默认配置
+                logger.info(
+                    "Configuration file no longer exists, reloading default config."
                 )
+                self.config = self._load_config(self.config_path)
+                self.config_hash = None
                 if self.env is not None:
                     self.env.close()
                     self.env = None
 
-            # 创建或重用环境
-            if self.env is None:
+            # 从seed数组长度判断环境数量
+            seed_list = list(reset_request.seed)
+            num_envs = len(seed_list) if seed_list else 1
+
+            # 如果环境不存在或环境数量改变，重新创建环境
+            if self.env is None or self.num_envs != num_envs:
+                if self.env is not None:
+                    self.env.close()
                 self.env = self._make_env(num_envs=num_envs)
                 self.num_envs = num_envs
                 vectorized = num_envs > 1
