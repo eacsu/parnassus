@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import math
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -11,7 +13,6 @@ from gymnasium import spaces
 from omegaconf import OmegaConf
 
 from .config import GymEnvConfig
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,7 @@ class GymEnv(gym.Env):
         rng = np.random.default_rng(seed)
         noise = self.config.episode.initial_joint_noise
         for j in self.config.robot.joint_indices:
-            angle = float(rng.uniform(-noise, noise))
+            angle = math.pi - float(rng.uniform(-noise, noise))
             p.resetJointState(self.robot_id, j, targetValue=angle, targetVelocity=0.0)
 
         obs = self._get_obs()
@@ -307,7 +308,7 @@ class GymEnv(gym.Env):
             logger.warning("Observation contains NaN or inf; truncating episode.")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        
+
         # 检查关节0角度（如果配置了阈值）
         q0_threshold = self.config.episode.q0_termination_threshold
         if q0_threshold is not None and abs(q0) > q0_threshold:
@@ -315,7 +316,7 @@ class GymEnv(gym.Env):
             logger.info(f"Episode terminated: |q0|={abs(q0):.3f} > {q0_threshold}")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        
+
         # 检查关节1角度（如果配置了阈值）
         q1_threshold = self.config.episode.q1_termination_threshold
         if q1_threshold is not None and abs(q1) > q1_threshold:
@@ -323,7 +324,7 @@ class GymEnv(gym.Env):
             logger.info(f"Episode terminated: |q1|={abs(q1):.3f} > {q1_threshold}")
             info = {}
             return obs, float(reward), terminated, truncated, info
-        
+
         # 检查是否超过最大步数
         if self.current_step >= self.config.episode.max_episode_steps:
             truncated = True

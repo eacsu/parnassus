@@ -10,7 +10,7 @@
       "request": "launch",
       "module": "parnassus.commands.app",
       "console": "integratedTerminal",
-      "args": "--port 51003 --config-path tmp-workspace/presets/gym_env_default.yaml"
+      "args": "--port 51003 src/parnassus/presets/gym_env_default.yaml"
     },
 
     {
