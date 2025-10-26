@@ -1,4 +1,6 @@
 import logging
+import uuid
+from hashlib import md5
 from pathlib import Path
 from typing import Iterable, Iterator, Optional, Sequence, Union
 
@@ -22,72 +24,49 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
 
     def __init__(
         self,
-        config_path: Optional[Path] = None,
-        *,
-        vectorized: bool = False,
-        num_envs: int = 1,
+        config_path: Path,
     ):
         """初始化服务
-        
-        Args:
-            config_path: 配置文件路径。如果为None，使用默认配置
-        """
-        self.env = None
-        self.config = self._load_config(config_path)
-        self._vectorized = vectorized
-        self._num_envs = max(1, num_envs)
-        logger.info(f"ArmEnvServicer initialized with config from: {config_path or 'default'}")
 
-    def _load_config(self, config_path: Optional[Path]):
-        """加载配置文件
-        
         Args:
-            config_path: 配置文件路径
-            
+            config_path: 配置文件路径，必须传入
+        """
+        self.config_path = config_path
+        self.config = self._load_config(config_path)
+        # 计算初始配置文件哈希
+        with open(self.config_path, "rb") as f:
+            self.config_hash = md5(f.read()).hexdigest()
+        logger.info(f"ArmEnvServicer initialized with config from: {config_path}")
+
+    def _load_config(self, config_path: Path):
+        """加载配置文件
+
+        Args:
+            config_path: 配置文件路径，必须存在
+
         Returns:
             加载的配置对象
         """
         # 创建基础配置
         base_config = OmegaConf.structured(GymEnvConfig)
-        if config_path is None:
-            logger.info("Using default configuration")
-            return base_config
+        if not config_path.exists():
+            raise FileNotFoundError(f"Configuration file {config_path} not found")
         # 从文件加载配置
-        if config_path.exists():
-            logger.info(f"Loading configuration from: {config_path}")
-            yaml_config = OmegaConf.load(str(config_path))
-            # 与默认配置合并
-            config = OmegaConf.merge(base_config, yaml_config)
-            return config
-        else:
-            logger.warning(f"Configuration file {config_path} not found, using default configuration")
-            return base_config
+        logger.info(f"Loading configuration from: {config_path}")
+        yaml_config = OmegaConf.load(str(config_path))
+        # 与默认配置合并
+        config = OmegaConf.merge(base_config, yaml_config)
+        return config
 
-    def _make_env(self):
-        if self._vectorized:
-            return VectorGymEnv(num_envs=self._num_envs, config=self.config)
+    def _make_env(self, num_envs: int):
+        """根据环境数量创建单环境或向量化环境
+
+        Args:
+            num_envs: 环境数量，1表示单环境，>1表示向量化环境
+        """
+        if num_envs > 1:
+            return VectorGymEnv(num_envs=num_envs, config=self.config)
         return GymEnv(config=self.config)
-
-    def _prepare_seed(
-        self, seeds
-    ) -> Optional[Union[int, Sequence[int]]]:
-        seed_list = list(seeds)
-        if not seed_list:
-            return None
-
-        if not self._vectorized:
-            return seed_list[0]
-
-        if len(seed_list) == 1:
-            base_seed = seed_list[0]
-            return [base_seed + i for i in range(self._num_envs)]
-
-        if len(seed_list) != self._num_envs:
-            raise ValueError(
-                f"Expected 1 or {self._num_envs} seeds, got {len(seed_list)}"
-            )
-
-        return seed_list
 
     def StreamEnv(
         self,
@@ -95,59 +74,111 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
         context: grpc.ServicerContext,
     ) -> Iterator[pb2.EnvReply]:
         """处理双向流请求"""
-        logger.info("StreamEnv method called")
-
+        session_id = uuid.uuid4().hex
+        logger.info(f"[{session_id}] StreamEnv session started")
+        env = None
+        num_envs = None
         try:
             for request in request_iterator:
                 if request.HasField("reset"):
-                    yield self._handle_reset(request.reset)
+                    env, num_envs, reply = self._handle_reset(
+                        request.reset, env, num_envs, session_id
+                    )
+                    yield reply
                 elif request.HasField("step"):
-                    yield self._handle_step(request.step)
+                    yield self._handle_step(request.step, env, session_id)
                 elif request.HasField("close"):
-                    yield self._handle_close()
+                    env, num_envs, reply = self._handle_close(env, session_id)
+                    yield reply
                     break
                 else:
-                    logger.warning("Unknown request type received")
+                    logger.warning(f"[{session_id}] Unknown request type received")
         except Exception as exc:  # pragma: no cover - gRPC will surface the error
-            logger.exception("Error in StreamEnv")
+            logger.exception(f"[{session_id}] Error in StreamEnv")
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(f"Internal server error: {exc}")
+        finally:
+            if env is not None:
+                try:
+                    env.close()
+                    logger.info(f"[{session_id}] Environment closed (cleanup)")
+                except Exception:  # pragma: no cover - best effort cleanup
+                    logger.exception(
+                        f"[{session_id}] Error closing environment during cleanup"
+                    )
+            logger.info(f"[{session_id}] StreamEnv session ended")
 
-    def _handle_reset(self, reset_request: pb2.Reset) -> pb2.EnvReply:
+    def _handle_reset(
+        self,
+        reset_request: pb2.Reset,
+        env,
+        num_envs: Optional[int],
+        session_id: str,
+    ):
         """处理reset请求"""
         try:
-            if self.env is None:
-                self.env = self._make_env()
+            with open(self.config_path, "rb") as f:
+                current_hash = md5(f.read()).hexdigest()
+            if current_hash != self.config_hash:
                 logger.info(
-                    "Environment created with loaded configuration "
-                    f"(vectorized={self._vectorized}, num_envs={self._num_envs})"
+                    f"[{session_id}] Configuration file changed, reloading config."
+                )
+                self.config = self._load_config(self.config_path)
+                self.config_hash = current_hash
+                if env is not None:
+                    env.close()
+                    env = None
+                    num_envs = None
+                    logger.info(f"[{session_id}] Environment closed for reload")
+
+            seed_list = list(reset_request.seed)
+            requested_num_envs = len(seed_list) if seed_list else 1
+
+            if env is None or num_envs != requested_num_envs:
+                if env is not None:
+                    env.close()
+                env = self._make_env(num_envs=requested_num_envs)
+                num_envs = requested_num_envs
+                vectorized = requested_num_envs > 1
+                logger.info(
+                    f"[{session_id}] Environment created with loaded configuration "
+                    f"(vectorized={vectorized}, num_envs={requested_num_envs})"
                 )
 
-            # 使用seed参数（如果提供）
-            seed_arg = self._prepare_seed(reset_request.seed)
-            obs, info = self.env.reset(seed=seed_arg)
+            if not seed_list:
+                seed_arg: Union[int, Sequence[int], None] = None
+            elif requested_num_envs == 1:
+                seed_arg = seed_list[0]
+            else:
+                seed_arg = seed_list
 
-            logger.info(f"Environment reset with observation shape: {obs.shape}")
+            obs, info = env.reset(seed=seed_arg)
+            logger.info(
+                f"[{session_id}] Environment reset with observation shape: {obs.shape}"
+            )
 
-            return pb2.EnvReply(reset=pb2.ResetReply(observation=numpy_to_tensor(obs)))
+            return (
+                env,
+                num_envs,
+                pb2.EnvReply(reset=pb2.ResetReply(observation=numpy_to_tensor(obs))),
+            )
         except Exception as exc:
-            logger.exception("Error in reset")
+            logger.exception(f"[{session_id}] Error in reset")
             raise
 
-    def _handle_step(self, step_request: pb2.Step) -> pb2.EnvReply:
+    def _handle_step(
+        self, step_request: pb2.Step, env, session_id: str
+    ) -> pb2.EnvReply:
         """处理step请求"""
         try:
-            if self.env is None:
+            if env is None:
                 raise RuntimeError("Environment not initialized. Call reset first.")
 
-            # 解析action
             action = tensor_to_numpy(step_request.action)
-
-            # 执行步骤
-            obs, reward, terminated, truncated, info = self.env.step(action)
+            obs, reward, terminated, truncated, info = env.step(action)
 
             logger.debug(
-                f"Step executed: obs_shape={obs.shape}, reward={reward}, "
+                f"[{session_id}] Step executed: obs_shape={obs.shape}, reward={reward}, "
                 f"terminated={terminated}, truncated={truncated}"
             )
 
@@ -155,16 +186,14 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
             try:
                 struct_info.update(
                     {
-                        key: (
-                            value.tolist()
-                            if hasattr(value, "tolist")
-                            else value
-                        )
+                        key: (value.tolist() if hasattr(value, "tolist") else value)
                         for key, value in dict(info).items()
                     }
                 )
             except Exception:
-                logger.debug("Failed to serialise info dict; sending empty Struct")
+                logger.debug(
+                    f"[{session_id}] Failed to serialise info dict; sending empty Struct"
+                )
 
             obs_tensor = numpy_to_tensor(np.asarray(obs, dtype=np.float32))
             reward_arr = np.asarray(reward, dtype=np.float32)
@@ -189,18 +218,17 @@ class ArmEnvServicer(pb2_grpc.ArmEnvServicer):
                 )
             )
         except Exception as exc:
-            logger.exception("Error in step")
+            logger.exception(f"[{session_id}] Error in step")
             raise
 
-    def _handle_close(self) -> pb2.EnvReply:
+    def _handle_close(self, env, session_id: str):
         """处理close请求"""
         try:
-            if self.env is not None:
-                self.env.close()
-                self.env = None
-                logger.info("Environment closed")
+            if env is not None:
+                env.close()
+                logger.info(f"[{session_id}] Environment closed")
 
-            return pb2.EnvReply(close=pb2.CloseReply())
+            return None, None, pb2.EnvReply(close=pb2.CloseReply())
         except Exception as exc:
-            logger.exception("Error in close")
+            logger.exception(f"[{session_id}] Error in close")
             raise

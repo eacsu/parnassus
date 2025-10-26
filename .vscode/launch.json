@@ -8,8 +8,9 @@
       "name": "test-server",
       "type": "debugpy",
       "request": "launch",
-      "program": "tests/test_stream/test_server.py",
-      "console": "integratedTerminal"
+      "module": "parnassus.commands.app",
+      "console": "integratedTerminal",
+      "args": "--port 51003 src/parnassus/presets/gym_env_default.yaml"
     },
 
     {
